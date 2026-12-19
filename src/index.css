@@ -1,0 +1,178 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --school-primary: #1e3a8a;
+  --school-primary-hover: #172554;
+  --school-primary-contrast: #ffffff;
+  --school-primary-ink: #1e3a8a;
+  --school-primary-soft: rgba(30, 58, 138, 0.08);
+  --school-primary-border: rgba(30, 58, 138, 0.3);
+  --school-secondary: #b45309;
+  --school-secondary-contrast: #ffffff;
+  --school-secondary-soft: rgba(180, 83, 9, 0.12);
+}
+
+@layer base {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    color: #0f172a;
+    background-color: #f8fafc;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Per-school uniform color theming scoped strictly inside .school-themed containers */
+.school-themed {
+  accent-color: var(--school-primary);
+}
+
+.school-themed input[type='checkbox'],
+.school-themed input[type='radio'] {
+  accent-color: var(--school-primary);
+}
+
+.school-themed .bg-blue-900,
+.school-themed .bg-blue-800,
+.school-themed .bg-blue-700,
+.school-themed .bg-indigo-700,
+.school-themed .bg-indigo-900 {
+  background-color: var(--school-primary) !important;
+  color: var(--school-primary-contrast) !important;
+}
+
+.school-themed .hover\:bg-blue-950:hover,
+.school-themed .hover\:bg-blue-900:hover,
+.school-themed .hover\:bg-blue-800:hover,
+.school-themed .hover\:bg-blue-700:hover,
+.school-themed .bg-blue-900:hover,
+.school-themed .bg-blue-800:hover {
+  background-color: var(--school-primary-hover) !important;
+}
+
+.school-themed .text-blue-950,
+.school-themed .text-blue-900,
+.school-themed .text-blue-800,
+.school-themed .text-blue-700,
+.school-themed .text-indigo-800,
+.school-themed .text-indigo-900,
+.school-themed .hover\:text-blue-900:hover,
+.school-themed .hover\:text-blue-800:hover,
+.school-themed .group:hover .group-hover\:text-blue-800 {
+  color: var(--school-primary-ink) !important;
+}
+
+.school-themed .fill-blue-900 {
+  fill: var(--school-primary) !important;
+}
+
+.school-themed .border-blue-900,
+.school-themed .border-blue-800,
+.school-themed .border-blue-700,
+.school-themed .focus\:border-blue-800:focus,
+.school-themed .focus\:border-blue-900:focus {
+  border-color: var(--school-primary) !important;
+}
+
+.school-themed .bg-blue-100,
+.school-themed .bg-blue-50\/70,
+.school-themed .bg-blue-50\/60,
+.school-themed .bg-blue-50\/50,
+.school-themed .bg-blue-50\/40,
+.school-themed .bg-blue-50,
+.school-themed .bg-indigo-50,
+.school-themed .hover\:bg-blue-50:hover,
+.school-themed .hover\:bg-blue-50\/40:hover {
+  background-color: var(--school-primary-soft) !important;
+}
+
+.school-themed .border-blue-300,
+.school-themed .border-blue-200,
+.school-themed .hover\:border-blue-300:hover {
+  border-color: var(--school-primary-border) !important;
+}
+
+.school-themed .school-secondary-accent {
+  background-color: var(--school-secondary);
+  color: var(--school-secondary-contrast);
+}
+
+.school-themed .school-secondary-border {
+  border-color: var(--school-secondary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 6mm 7mm;
+  }
+
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-page-break,
+  .report-page-break {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .report-card-sheet {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 282mm !important;
+    max-height: 284mm !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    margin: 0 !important;
+    padding: 6mm 7mm !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: hidden !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}

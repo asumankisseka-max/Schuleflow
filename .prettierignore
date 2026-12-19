@@ -1,0 +1,8 @@
+dist/
+dist-server/
+dev-dist/
+node_modules/
+drizzle/
+*.sql
+bun.lock
+package-lock.json

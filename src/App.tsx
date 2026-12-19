@@ -1,0 +1,2375 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, BookOpenCheck, CalendarClock, Loader2, Menu, Plus } from 'lucide-react';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
+import { ModuleDisabledView } from './components/modules/ModuleDisabledView';
+import { OfflineSyncBanner } from './components/OfflineSyncBanner';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallPromptModal } from './components/PWAInstallPromptModal';
+import { Sidebar } from './components/Sidebar';
+import { useSchoolContext } from './context/SchoolContext';
+import { isNetworkOfflineError } from './lib/offlineSync';
+import { getModuleForTab, isModuleEnabledInList } from './modules/registry';
+import type {
+  AssessmentComponent,
+  CurriculumScope,
+  ExaminationPeriod,
+  MarkEntryItem,
+  MarksheetAuditEntry,
+  MarksheetCorrectionRequest,
+  MarksheetRecord,
+  SchoolSettings,
+  StreamClass,
+  StudentProfile,
+  SubjectCombination,
+  SubjectDefinition,
+  UserAccount,
+  WorkspaceTab,
+} from './types';
+import { normalizeALevelNcdcConfig } from './utils/alevelNcdc';
+import { ApiError } from './utils/apiClient';
+import {
+  canAccessTab,
+  canApproveOrPublishResults,
+  getDashboardPathForRole,
+  getDefaultTabForRole,
+  isTeachingRole,
+  normalizeUserRole,
+  ROLE_DISPLAY_NAMES,
+} from './utils/rbac';
+import {
+  buildSchoolThemeVars,
+  DEFAULT_UNIFORM_PRIMARY,
+  DEFAULT_UNIFORM_SECONDARY,
+  normalizeHexColor,
+} from './utils/schoolTheme';
+
+const AcademicHistoryView = lazy(() =>
+  import('./components/AcademicHistoryView').then((m) => ({ default: m.AcademicHistoryView }))
+);
+const AdmissionsView = lazy(() =>
+  import('./components/admissions/AdmissionsView').then((m) => ({ default: m.AdmissionsView }))
+);
+const AttendanceView = lazy(() =>
+  import('./components/attendance/AttendanceView').then((m) => ({ default: m.AttendanceView }))
+);
+const BillingView = lazy(() =>
+  import('./components/BillingView').then((m) => ({ default: m.BillingView }))
+);
+const FeesView = lazy(() =>
+  import('./components/fees/FeesView').then((m) => ({ default: m.FeesView }))
+);
+const ClassesView = lazy(() =>
+  import('./components/ClassesView').then((m) => ({ default: m.ClassesView }))
+);
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const ExaminationsView = lazy(() =>
+  import('./components/ExaminationsView').then((m) => ({ default: m.ExaminationsView }))
+);
+const LoginView = lazy(() =>
+  import('./components/LoginView').then((m) => ({ default: m.LoginView }))
+);
+const MarksEntryView = lazy(() =>
+  import('./components/MarksEntryView').then((m) => ({ default: m.MarksEntryView }))
+);
+const MarksheetsApprovalView = lazy(() =>
+  import('./components/MarksheetsApprovalView').then((m) => ({ default: m.MarksheetsApprovalView }))
+);
+const ParentAccountsView = lazy(() =>
+  import('./components/ParentAccountsView').then((m) => ({ default: m.ParentAccountsView }))
+);
+const ParentPortalView = lazy(() =>
+  import('./components/ParentPortalView').then((m) => ({ default: m.ParentPortalView }))
+);
+const ParentReportAccessView = lazy(() =>
+  import('./components/ParentReportAccessView').then((m) => ({ default: m.ParentReportAccessView }))
+);
+const PlatformAdminView = lazy(() =>
+  import('./components/PlatformAdminView').then((m) => ({ default: m.PlatformAdminView }))
+);
+const ReportCardsView = lazy(() =>
+  import('./components/ReportCardsView').then((m) => ({ default: m.ReportCardsView }))
+);
+const ReportVerifyView = lazy(() =>
+  import('./components/ReportVerifyView').then((m) => ({ default: m.ReportVerifyView }))
+);
+const ResultsAnalysisView = lazy(() =>
+  import('./components/ResultsAnalysisView').then((m) => ({ default: m.ResultsAnalysisView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const StudentIdCardsView = lazy(() =>
+  import('./components/StudentIdCardsView').then((m) => ({ default: m.StudentIdCardsView }))
+);
+const StudentIdDesignSettingsView = lazy(() =>
+  import('./components/StudentIdDesignSettingsView').then((m) => ({
+    default: m.StudentIdDesignSettingsView,
+  }))
+);
+const StudentsView = lazy(() =>
+  import('./components/StudentsView').then((m) => ({ default: m.StudentsView }))
+);
+const SubjectsView = lazy(() =>
+  import('./components/SubjectsView').then((m) => ({ default: m.SubjectsView }))
+);
+const TeachersView = lazy(() =>
+  import('./components/TeachersView').then((m) => ({ default: m.TeachersView }))
+);
+const UserManagementView = lazy(() =>
+  import('./components/UserManagementView').then((m) => ({ default: m.UserManagementView }))
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div className="min-h-[240px] flex flex-col items-center justify-center gap-2 text-slate-500">
+      <Loader2 className="h-5 w-5 animate-spin text-blue-900" aria-hidden="true" />
+      <span className="text-xs font-medium">Loading workspace view...</span>
+    </div>
+  );
+}
+
+const TAB_TITLES: Record<WorkspaceTab, string> = {
+  dashboard: 'Overview',
+  students: 'Students',
+  classes: 'Classes',
+  subjects: 'Subjects',
+  teachers: 'Teachers',
+  examinations: 'Exams',
+  'marks-entry': 'Enter Marks',
+  marksheets: 'Submissions',
+  'results-analysis': 'Results',
+  reports: 'Report Cards',
+  'academic-history': 'Student History',
+  settings: 'School Settings',
+  users: 'Staff Accounts',
+  billing: 'School Subscription',
+  'platform-admin': 'Platform Administration',
+  'id-cards': 'Student ID Cards',
+  'parent-accounts': 'Parent Accounts',
+  'qr-management': 'Reports & QR Control',
+  'parent-report-access': 'Reports & QR Control',
+  'id-card-design': 'Card Design & Uniform',
+  'parent-portal': 'Parent Portal',
+  attendance: 'Attendance',
+  fees: 'School Fees',
+  admissions: 'Admissions',
+};
+
+const VALID_WORKSPACE_TABS = new Set<string>(Object.keys(TAB_TITLES));
+
+const EXAM_CONTEXT_TABS = new Set<WorkspaceTab>([
+  'dashboard',
+  'examinations',
+  'marks-entry',
+  'marksheets',
+  'results-analysis',
+  'reports',
+]);
+
+const CLASS_CONTEXT_TABS = new Set<WorkspaceTab>(['marks-entry', 'results-analysis', 'reports']);
+
+const SUB_TAB_GROUPS: Array<{
+  tabs: Array<{ id: WorkspaceTab; label: string; badgeKind?: 'pending' }>;
+}> = [
+  {
+    tabs: [
+      { id: 'marksheets', label: 'Submissions', badgeKind: 'pending' },
+      { id: 'examinations', label: 'Exam Periods' },
+    ],
+  },
+  {
+    tabs: [
+      { id: 'reports', label: 'Report Cards' },
+      { id: 'results-analysis', label: 'Results Analysis' },
+    ],
+  },
+  {
+    tabs: [
+      { id: 'students', label: 'Student Directory' },
+      { id: 'academic-history', label: 'Student History' },
+    ],
+  },
+  {
+    tabs: [
+      { id: 'classes', label: 'Classes' },
+      { id: 'subjects', label: 'Subjects' },
+    ],
+  },
+  {
+    tabs: [
+      { id: 'users', label: 'Staff Accounts' },
+      { id: 'teachers', label: 'Teachers' },
+    ],
+  },
+  {
+    tabs: [
+      { id: 'settings', label: 'School Settings' },
+      { id: 'billing', label: 'School Subscription' },
+    ],
+  },
+  {
+    tabs: [
+      { id: 'id-cards', label: 'Student ID Cards' },
+      { id: 'id-card-design', label: 'Card Design & Uniform' },
+    ],
+  },
+  {
+    tabs: [
+      { id: 'parent-accounts', label: 'Parent Accounts' },
+      { id: 'parent-report-access', label: 'Reports & QR Control' },
+    ],
+  },
+];
+
+export default function App() {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const {
+    authProfile,
+    authLoading,
+    authError,
+    authErrorCode,
+    schools,
+    auditLogs,
+    platformInvoices,
+    superAdminContact,
+    activeSchoolId,
+    activeSchool,
+    db,
+    subscriptionLocked,
+    subscriptionPortalData,
+    loadingWorkspace,
+    workspaceError,
+    studentsLoading,
+    examDataLoading,
+    ensureStudentsLoaded,
+    ensureExamDataLoaded,
+    recentAccounts,
+    isOnline,
+    isSyncing,
+    pendingSyncCount,
+    syncConflicts,
+    dismissSyncConflicts,
+    syncPendingMutations,
+    persistWithOfflineFallback,
+    clearAuthError,
+    removeRecentAccount,
+    signInWithCredentials,
+    signOutWorkspace,
+    completePasswordChange,
+    updateAuthProfileState,
+    refreshPlatformData,
+    refreshTenantWorkspace,
+    refreshSubscriptionPortal,
+    updateLocalTenantDb,
+    updateLocalActiveSchool,
+    enabledModules,
+    updateEnabledModulesLocally,
+    tenantApi,
+  } = useSchoolContext();
+
+  const [activeExamId, setActiveExamId] = useState<string>('');
+  const [activeClassId, setActiveClassId] = useState<string>('');
+  const [activeSubjectId, setActiveSubjectId] = useState<string>('');
+  const [activeAssessment, setActiveAssessment] = useState<AssessmentComponent>('all');
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [changePwdOpen, setChangePwdOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [initialBootDone, setInitialBootDone] = useState(false);
+  const [verifyToken, setVerifyToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('verify');
+    return raw && raw.trim() ? raw.trim() : null;
+  });
+  const [scannedQrRequest, setScannedQrRequest] = useState<{
+    type: 'student' | 'report';
+    token: string;
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const studentQr = (params.get('student_qr') || '').trim();
+    if (studentQr) return { type: 'student', token: studentQr };
+    const reportQr = (params.get('report_qr') || '').trim();
+    if (reportQr) return { type: 'report', token: reportQr };
+    return null;
+  });
+
+  useEffect(() => {
+    if (!authLoading) {
+      setInitialBootDone(true);
+    }
+  }, [authLoading]);
+
+  // Live background sync on window focus & every 12s when online with clean outbox
+  useEffect(() => {
+    if (
+      !authProfile ||
+      authProfile.globalRole === 'super_admin' ||
+      authProfile.globalRole === 'parent' ||
+      !activeSchoolId ||
+      subscriptionLocked ||
+      !isOnline ||
+      pendingSyncCount > 0
+    ) {
+      return;
+    }
+    const handleFocus = () => {
+      void refreshTenantWorkspace(undefined, true);
+    };
+    window.addEventListener('focus', handleFocus);
+    const interval = window.setInterval(() => {
+      void refreshTenantWorkspace(undefined, true);
+    }, 12_000);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      window.clearInterval(interval);
+    };
+  }, [
+    authProfile,
+    activeSchoolId,
+    subscriptionLocked,
+    isOnline,
+    pendingSyncCount,
+    refreshTenantWorkspace,
+  ]);
+
+  const currentUser: UserAccount | null = useMemo(() => {
+    if (!authProfile) return null;
+    const normalizedRole = normalizeUserRole(authProfile.schoolRole);
+    const cleanEmail = authProfile.email.trim().toLowerCase();
+    const cleanStaffId = authProfile.staffId?.trim().toUpperCase() ?? '';
+    const uid = authProfile.uid;
+    const matchedStaff = db?.users.find((u) => {
+      if (cleanStaffId && u.staffId && u.staffId.trim().toUpperCase() === cleanStaffId) {
+        return true;
+      }
+      if (cleanEmail && u.email.trim().toLowerCase() === cleanEmail) {
+        return true;
+      }
+      const unprefixed = u.id.includes(':') ? u.id.split(':').slice(1).join(':') : u.id;
+      const prefixed = activeSchoolId ? `${activeSchoolId}:${unprefixed}` : u.id;
+      return (
+        u.id === uid ||
+        unprefixed === uid ||
+        prefixed === uid ||
+        `local:${u.id}` === uid ||
+        `local:${prefixed}` === uid ||
+        `local:${unprefixed}` === uid
+      );
+    });
+    if (matchedStaff && authProfile.globalRole !== 'super_admin') {
+      return {
+        ...matchedStaff,
+        staffId: matchedStaff.staffId ?? authProfile.staffId,
+        role: normalizeUserRole(matchedStaff.role),
+      };
+    }
+    return {
+      id: matchedStaff?.id ?? authProfile.uid,
+      staffId: matchedStaff?.staffId ?? authProfile.staffId,
+      name: authProfile.name,
+      email: authProfile.email,
+      username: authProfile.username || authProfile.email.split('@')[0] || 'user',
+      password: '',
+      role: normalizedRole,
+      active: authProfile.active,
+      assignedClassIds: matchedStaff?.assignedClassIds ?? [],
+      assignedSubjectIds: matchedStaff?.assignedSubjectIds ?? [],
+    };
+  }, [authProfile, activeSchoolId, db?.users]);
+
+  const expectedPath = useMemo(() => {
+    if (!authProfile || !currentUser) return '/';
+    return getDashboardPathForRole(authProfile.globalRole, currentUser.role);
+  }, [authProfile, currentUser]);
+
+  const defaultTab = useMemo(() => {
+    if (!authProfile || !currentUser) return 'dashboard' as WorkspaceTab;
+    return getDefaultTabForRole(authProfile.globalRole, currentUser.role);
+  }, [authProfile, currentUser]);
+
+  const effectiveTab: WorkspaceTab = useMemo(() => {
+    if (!authProfile || !currentUser) return 'dashboard';
+    if (location.pathname === expectedPath || location.pathname === `${expectedPath}/`) {
+      return defaultTab;
+    }
+    if (location.pathname.startsWith(`${expectedPath}/`)) {
+      const seg = location.pathname.slice(expectedPath.length + 1).split('/')[0];
+      if (VALID_WORKSPACE_TABS.has(seg)) {
+        const candidate = seg as WorkspaceTab;
+        if (canAccessTab(currentUser.role, candidate, authProfile.globalRole)) {
+          return candidate;
+        }
+      }
+    }
+    return defaultTab;
+  }, [authProfile, currentUser, location.pathname, expectedPath, defaultTab]);
+
+  const hasDb = Boolean(db);
+  const dbSnapshotRef = useRef(db);
+  dbSnapshotRef.current = db;
+
+  // Reset class/exam/student selection cleanly whenever switching school tenants
+  useEffect(() => {
+    setSelectedStudentId(null);
+    setActiveSubjectId('');
+    const currentDb = dbSnapshotRef.current;
+    if (hasDb && currentDb) {
+      const nonArchivedExams = currentDb.exams.filter((e) => !e.archived);
+      const examPool = nonArchivedExams.length > 0 ? nonArchivedExams : currentDb.exams;
+      const inProgressPool = examPool.filter((e) => !e.archived && !e.locked && !e.published);
+      const preferredExam =
+        inProgressPool[inProgressPool.length - 1] ?? examPool[examPool.length - 1];
+      const nonArchivedClasses = currentDb.classes.filter((c) => !c.archived);
+      const classPool = nonArchivedClasses.length > 0 ? nonArchivedClasses : currentDb.classes;
+      setActiveExamId(preferredExam?.id ?? '');
+      setActiveClassId(classPool[0]?.id ?? '');
+    } else {
+      setActiveExamId('');
+      setActiveClassId('');
+    }
+  }, [activeSchoolId, hasDb]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 4500);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!errorBanner) return;
+    const t = setTimeout(() => setErrorBanner(null), 6000);
+    return () => clearTimeout(t);
+  }, [errorBanner]);
+
+  const effectiveCurriculumScope: CurriculumScope =
+    db?.settings.curriculumScope ?? activeSchool?.curriculumScope ?? 'olevel_alevel';
+
+  const scopedClasses = useMemo(() => {
+    if (!db) return [];
+    const activeOnly = db.classes.filter((c) => !c.archived);
+    const pool = activeOnly.length > 0 ? activeOnly : db.classes;
+    const filtered = pool.filter((c) =>
+      effectiveCurriculumScope === 'olevel_only'
+        ? c.level === 'olevel'
+        : effectiveCurriculumScope === 'alevel_only'
+          ? c.level === 'alevel'
+          : true
+    );
+    return filtered.length > 0 ? filtered : pool;
+  }, [db, effectiveCurriculumScope]);
+
+  const activeExams = useMemo(() => {
+    if (!db) return [];
+    const nonArchived = db.exams.filter((e) => !e.archived);
+    return nonArchived.length > 0 ? nonArchived : db.exams;
+  }, [db]);
+
+  const activeSubjects = useMemo(() => {
+    if (!db) return [];
+    const nonArchived = db.subjects.filter((s) => !s.archived);
+    return nonArchived.length > 0 ? nonArchived : db.subjects;
+  }, [db]);
+
+  const activeExam = useMemo(() => {
+    if (activeExams.length === 0) return null;
+    return activeExams.find((e) => e.id === activeExamId) ?? activeExams[activeExams.length - 1];
+  }, [activeExams, activeExamId]);
+
+  const activeClass = useMemo(() => {
+    if (scopedClasses.length === 0) return null;
+    return scopedClasses.find((c) => c.id === activeClassId) ?? scopedClasses[0];
+  }, [scopedClasses, activeClassId]);
+
+  // Lazy data loading for slim bootstrap: load paginated students & per-exam marksheets/remarks on demand
+  useEffect(() => {
+    if (
+      !authProfile ||
+      authProfile.globalRole === 'super_admin' ||
+      authProfile.globalRole === 'parent' ||
+      !activeSchoolId ||
+      subscriptionLocked ||
+      !hasDb
+    ) {
+      return;
+    }
+
+    const tabsNeedingStudents = new Set<WorkspaceTab>([
+      'dashboard',
+      'students',
+      'classes',
+      'marks-entry',
+      'marksheets',
+      'results-analysis',
+      'reports',
+      'academic-history',
+      'id-cards',
+      'id-card-design',
+      'parent-accounts',
+      'parent-report-access',
+      'qr-management',
+    ]);
+
+    const tabsNeedingActiveExamData = new Set<WorkspaceTab>([
+      'dashboard',
+      'teachers',
+      'examinations',
+      'marks-entry',
+      'marksheets',
+      'results-analysis',
+      'reports',
+    ]);
+
+    if (tabsNeedingStudents.has(effectiveTab)) {
+      void ensureStudentsLoaded();
+    }
+    if (effectiveTab === 'academic-history') {
+      void ensureExamDataLoaded('', { allExams: true });
+    } else if (tabsNeedingActiveExamData.has(effectiveTab) && activeExam?.id) {
+      void ensureExamDataLoaded(activeExam.id);
+    }
+  }, [
+    authProfile,
+    activeSchoolId,
+    subscriptionLocked,
+    hasDb,
+    effectiveTab,
+    activeExam?.id,
+    ensureStudentsLoaded,
+    ensureExamDataLoaded,
+  ]);
+
+  const pendingCorrectionRequestsCount = useMemo(() => {
+    if (!db || !activeExam) return 0;
+    return (db.correctionRequests ?? []).filter(
+      (r) => r.examId === activeExam.id && r.status === 'pending'
+    ).length;
+  }, [db, activeExam]);
+
+  const notifiedCorrectionsCount = useMemo(() => {
+    if (!db || !activeExam) return 0;
+    return (db.correctionRequests ?? []).filter(
+      (r) => r.examId === activeExam.id && r.status === 'notified'
+    ).length;
+  }, [db, activeExam]);
+
+  const returnedForTeacherCount = useMemo(() => {
+    if (!db || !activeExam || !currentUser) return 0;
+    return db.marksheets.filter(
+      (m) =>
+        m.examId === activeExam.id &&
+        m.status === 'returned' &&
+        (!isTeachingRole(currentUser.role) || m.teacherId === currentUser.id)
+    ).length;
+  }, [db, activeExam, currentUser]);
+
+  const teacherUnlockedCorrectionsCount = useMemo(() => {
+    if (!db || !activeExam || !currentUser || !isTeachingRole(currentUser.role)) return 0;
+    return (db.correctionRequests ?? []).filter(
+      (r) =>
+        r.examId === activeExam.id &&
+        r.status === 'approved' &&
+        (r.requestedByUserId === currentUser.id ||
+          (currentUser.staffId && r.requestedByStaffId === currentUser.staffId))
+    ).length;
+  }, [db, activeExam, currentUser]);
+
+  if (verifyToken) {
+    return (
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <ReportVerifyView
+          token={verifyToken}
+          onBackToLogin={() => {
+            setVerifyToken(null);
+            navigate('/', { replace: true });
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  if (!initialBootDone && authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 text-slate-600">
+        <Loader2 className="h-7 w-7 animate-spin text-blue-900" />
+        <p className="text-xs font-medium">Verifying your institutional session...</p>
+      </div>
+    );
+  }
+
+  if (!authProfile || !currentUser) {
+    const loginElement = (
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <LoginView
+          loading={authLoading}
+          error={authError}
+          errorCode={authErrorCode}
+          recentAccounts={recentAccounts}
+          scannedQrRequest={scannedQrRequest}
+          onClearError={clearAuthError}
+          onRemoveRecentAccount={removeRecentAccount}
+          onCredentialSignIn={signInWithCredentials}
+        />
+      </Suspense>
+    );
+
+    return (
+      <Routes>
+        <Route path="/" element={loginElement} />
+        <Route path="/login" element={loginElement} />
+        <Route path="*" element={<Navigate to={`/${location.search}`} replace />} />
+      </Routes>
+    );
+  }
+
+  const changePasswordModalNode = (
+    <ChangePasswordModal
+      open={Boolean(authProfile.mustChangePassword || changePwdOpen)}
+      required={Boolean(authProfile.mustChangePassword)}
+      userEmail={authProfile.email}
+      userName={authProfile.name}
+      onClose={() => setChangePwdOpen(false)}
+      onLogout={() => void signOutWorkspace()}
+      onPasswordChanged={(token, updatedUser) => {
+        completePasswordChange(token, updatedUser);
+        setChangePwdOpen(false);
+        setNotice('Personal password updated.');
+      }}
+    />
+  );
+
+  const pwaInstallPromptNode = (
+    <PWAInstallPromptModal
+      isAuthenticated={Boolean(authProfile && currentUser)}
+      authUid={authProfile?.uid ?? null}
+      blockedByOtherModal={Boolean(authProfile.mustChangePassword || changePwdOpen)}
+      userName={authProfile.name}
+      schoolName={activeSchool?.name ?? null}
+    />
+  );
+
+  // Strict Super Admin Isolation: /platform/dashboard only (no internal school marks or grading)
+  if (authProfile.globalRole === 'super_admin') {
+    const platformElement = (
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <PlatformAdminView
+          authProfile={authProfile}
+          schools={schools}
+          auditLogs={auditLogs}
+          platformInvoices={platformInvoices}
+          superAdminContact={superAdminContact}
+          onRefreshPlatform={refreshPlatformData}
+          onProfileUpdated={updateAuthProfileState}
+          onOpenChangePassword={() => setChangePwdOpen(true)}
+          onLogout={signOutWorkspace}
+        />
+      </Suspense>
+    );
+
+    return (
+      <>
+        <Routes>
+          <Route path="/platform/dashboard" element={platformElement} />
+          <Route path="*" element={<Navigate to="/platform/dashboard" replace />} />
+        </Routes>
+        {changePasswordModalNode}
+        {pwaInstallPromptNode}
+      </>
+    );
+  }
+
+  // Strict Parent / Guardian Read-Only Isolation: /parent/dashboard only
+  if (authProfile.globalRole === 'parent' || currentUser.role === 'parent') {
+    const parentElement = (
+      <Suspense fallback={<ViewLoadingFallback />}>
+        <ParentPortalView
+          initialQrRequest={scannedQrRequest}
+          onClearInitialQr={() => {
+            setScannedQrRequest(null);
+            if (location.search) {
+              navigate('/parent/dashboard', { replace: true });
+            }
+          }}
+          onOpenChangePassword={() => setChangePwdOpen(true)}
+          onLogout={() => void signOutWorkspace()}
+        />
+      </Suspense>
+    );
+
+    return (
+      <>
+        <Routes>
+          <Route path="/parent/dashboard" element={parentElement} />
+          <Route path="*" element={<Navigate to="/parent/dashboard" replace />} />
+        </Routes>
+        {changePasswordModalNode}
+        {pwaInstallPromptNode}
+      </>
+    );
+  }
+
+  if (loadingWorkspace && !db && !subscriptionLocked) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 text-slate-600">
+        <Loader2 className="h-7 w-7 animate-spin text-blue-900" />
+        <p className="text-xs font-medium">
+          Loading isolated tenant workspace for {activeSchool?.name ?? 'your school'}...
+        </p>
+      </div>
+    );
+  }
+
+  // Strict Subscription Expiry Gate: school users can ONLY access the Subscription Portal
+  if (subscriptionLocked && activeSchool && tenantApi) {
+    if (!currentUser.active) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-xl border border-red-200 bg-white p-6 space-y-4">
+            <div className="flex items-start gap-2.5 text-red-800">
+              <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="font-display text-base font-bold">Workspace Access Restricted</h2>
+                <p className="text-xs text-slate-600 mt-1">
+                  Account deactivated. Please contact your School Administrator.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signOutWorkspace()}
+              className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const portalThemeVars = buildSchoolThemeVars(
+      activeSchool.primaryColor,
+      activeSchool.secondaryColor
+    );
+
+    return (
+      <div
+        style={portalThemeVars}
+        className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 text-slate-900 flex flex-col school-themed"
+      >
+        <header
+          className="min-h-14 sm:min-h-16 bg-white border-b-2 border-slate-200 px-3 sm:px-6 py-2 sm:py-0 flex flex-wrap items-center justify-between gap-2 sm:gap-4"
+          style={{ borderBottomColor: 'var(--school-secondary, #e2e8f0)' }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            {activeSchool.logoUrl ? (
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white p-0.5 overflow-hidden">
+                <img
+                  src={activeSchool.logoUrl}
+                  alt={`${activeSchool.name} badge`}
+                  className="h-full w-full object-contain"
+                />
+              </div>
+            ) : (
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-blue-900 text-white">
+                <BookOpenCheck className="h-4 w-4" aria-hidden="true" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <span className="font-display text-sm sm:text-base font-bold tracking-tight text-slate-900 block leading-tight truncate">
+                SchuleFlow Subscription Portal
+              </span>
+              <span className="text-[11px] text-slate-500 truncate block">{activeSchool.name}</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <PWAInstallButton variant="header" />
+            <div className="text-xs text-slate-600 hidden sm:flex items-center gap-2">
+              <span className="font-medium text-slate-900">{currentUser.name}</span>
+              <span aria-hidden="true" className="text-slate-300">
+                ·
+              </span>
+              <span>{ROLE_DISPLAY_NAMES[normalizeUserRole(currentUser.role)]}</span>
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 min-w-0 p-3 sm:p-6 max-w-6xl w-full mx-auto">
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <BillingView
+              school={activeSchool}
+              activeStudentsCount={subscriptionPortalData?.activeStudentsCount ?? 0}
+              invoices={subscriptionPortalData?.invoices ?? []}
+              superAdminContact={subscriptionPortalData?.superAdminContact ?? superAdminContact}
+              expiredLocked={true}
+              onRefreshStatus={refreshSubscriptionPortal}
+              onLogout={() => void signOutWorkspace()}
+            />
+          </Suspense>
+        </main>
+        {changePasswordModalNode}
+        {pwaInstallPromptNode}
+      </div>
+    );
+  }
+
+  if (workspaceError || !db || !tenantApi || !currentUser.active) {
+    const restrictedMessage = !currentUser.active
+      ? 'Account deactivated. Please contact your School Administrator.'
+      : workspaceError || 'Account not assigned to an active school workspace.';
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-xl border border-red-200 bg-white p-6 space-y-4">
+          <div className="flex items-start gap-2.5 text-red-800">
+            <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+            <div>
+              <h2 className="font-display text-base font-bold">Workspace Access Restricted</h2>
+              <p className="text-xs text-slate-600 mt-1">{restrictedMessage}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => refreshTenantWorkspace()}
+              className="rounded-md bg-blue-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-950"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutWorkspace()}
+              className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const safeNavigate = (tab: WorkspaceTab) => {
+    const target = canAccessTab(currentUser.role, tab, authProfile.globalRole) ? tab : defaultTab;
+    const nextUrl = target === defaultTab ? expectedPath : `${expectedPath}/${target}`;
+    if (location.pathname !== nextUrl) {
+      navigate(nextUrl);
+    }
+  };
+
+  const runPersist = async (fn: () => Promise<unknown>, fallbackErr: string) => {
+    setErrorBanner(null);
+    try {
+      await fn();
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : fallbackErr);
+    }
+  };
+
+  // Marksheet Draft / Submit / Approval Workflow Handlers
+  const makeAudit = (action: string, details: string): MarksheetAuditEntry => ({
+    id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    actorId: currentUser.id,
+    actorName: currentUser.name,
+    actorRole: currentUser.role,
+    action,
+    details,
+  });
+
+  const buildUpdatedMarksheet = (
+    examId: string,
+    classId: string,
+    subjectId: string,
+    updater: (existing: MarksheetRecord) => MarksheetRecord
+  ): MarksheetRecord => {
+    const existing = db.marksheets.find(
+      (m) => m.examId === examId && m.classId === classId && m.subjectId === subjectId
+    );
+    const cls = db.classes.find((c) => c.id === classId);
+    const base: MarksheetRecord = existing ?? {
+      id: `ms-${examId}-${classId}-${subjectId}`,
+      examId,
+      classId,
+      subjectId,
+      teacherId: cls?.subjectTeacherMap[subjectId] ?? currentUser.id,
+      status: 'draft',
+      entries: {},
+      lastModified: new Date().toISOString(),
+      auditHistory: [],
+    };
+    return updater(base);
+  };
+
+  const applyMarksheetMutation = async (updated: MarksheetRecord, successMsg: string) => {
+    setErrorBanner(null);
+    const dedupeKey = `marksheet:${updated.examId}:${updated.classId}:${updated.subjectId}`;
+    try {
+      const outcome = await persistWithOfflineFallback({
+        kind: 'saveMarksheet',
+        label: `Marksheet (${updated.subjectId.split(':').pop() ?? 'subject'})`,
+        payload: updated,
+        dedupeKey,
+        onlineCall: () => tenantApi.saveMarksheet(updated),
+      });
+      const resultObj =
+        outcome.result && typeof outcome.result === 'object'
+          ? (outcome.result as {
+              marksheet?: MarksheetRecord;
+              correctionNotice?: MarksheetCorrectionRequest | null;
+            })
+          : null;
+      const saved = resultObj?.marksheet ?? updated;
+      const createdNotice = resultObj?.correctionNotice ?? null;
+      updateLocalTenantDb((prev) => {
+        const idx = prev.marksheets.findIndex(
+          (m) =>
+            m.examId === saved.examId &&
+            m.classId === saved.classId &&
+            m.subjectId === saved.subjectId
+        );
+        const nextSheets =
+          idx >= 0
+            ? prev.marksheets.map((m, i) => (i === idx ? saved : m))
+            : [...prev.marksheets, saved];
+        let nextRequests = prev.correctionRequests ?? [];
+        if (saved.status === 'submitted') {
+          nextRequests = nextRequests.map((req) =>
+            req.examId === saved.examId &&
+            req.classId === saved.classId &&
+            req.subjectId === saved.subjectId &&
+            req.status === 'approved'
+              ? { ...req, status: 'completed' as const }
+              : req
+          );
+        }
+        if (createdNotice && !nextRequests.some((r) => r.id === createdNotice.id)) {
+          nextRequests = [createdNotice, ...nextRequests];
+        }
+        return { ...prev, marksheets: nextSheets, correctionRequests: nextRequests };
+      });
+      setNotice(
+        outcome.queued
+          ? `${successMsg} (Saved offline — will auto-sync on reconnect)`
+          : createdNotice
+            ? createdNotice.reason.toLowerCase().includes('correction')
+              ? 'Correction saved and Director of Studies notified.'
+              : 'Results submitted and Director of Studies notified.'
+            : successMsg
+      );
+      if (!outcome.queued && isTeachingRole(currentUser.role)) {
+        void refreshTenantWorkspace(undefined, true);
+      }
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.status === 409) {
+        setErrorBanner(`${err.message} Refreshing latest marksheet version from server...`);
+        void refreshTenantWorkspace(undefined, true);
+        return;
+      }
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to persist marksheet.');
+    }
+  };
+
+  const handleSaveMarksheetEntries = (
+    examId: string,
+    classId: string,
+    subjectId: string,
+    entries: Record<string, MarkEntryItem>,
+    actionNote = 'Saved marksheet draft'
+  ) => {
+    const updated = buildUpdatedMarksheet(examId, classId, subjectId, (ms) => ({
+      ...ms,
+      entries,
+      lastModified: new Date().toISOString(),
+      auditHistory: [...ms.auditHistory, makeAudit('Draft Saved', actionNote)],
+    }));
+    void applyMarksheetMutation(updated, 'Marksheet draft saved to school database.');
+  };
+
+  const handleSubmitMarksheet = (
+    examId: string,
+    classId: string,
+    subjectId: string,
+    entries: Record<string, MarkEntryItem>,
+    missingSummary?: string
+  ) => {
+    const now = new Date().toISOString();
+    const auditDetail = missingSummary
+      ? `Submitted directly to system with missing marks flagged (${missingSummary}).`
+      : 'All required student marks verified and submitted directly into the system.';
+    const updated = buildUpdatedMarksheet(examId, classId, subjectId, (ms) => ({
+      ...ms,
+      entries,
+      status: 'submitted',
+      submittedAt: now,
+      submittedBy: currentUser.id,
+      dosComment: undefined,
+      lastModified: now,
+      auditHistory: [...ms.auditHistory, makeAudit('Submitted Results', auditDetail)],
+    }));
+    const msg = missingSummary
+      ? `Results submitted & DOS notified. Missing marks flagged (${missingSummary}).`
+      : 'Results submitted and Director of Studies notified.';
+    void applyMarksheetMutation(updated, msg);
+  };
+
+  const handleRequestCorrection = async (
+    examId: string,
+    classId: string,
+    subjectId: string,
+    assessmentScope: AssessmentComponent,
+    reason: string
+  ) => {
+    setErrorBanner(null);
+    const existing = db.marksheets.find(
+      (m) => m.examId === examId && m.classId === classId && m.subjectId === subjectId
+    );
+    try {
+      const res = await tenantApi.requestMarksheetCorrection({
+        marksheetId: existing?.id,
+        examId,
+        classId,
+        subjectId,
+        assessmentScope,
+        reason,
+      });
+      updateLocalTenantDb((prev) => ({
+        ...prev,
+        correctionRequests: [res.request, ...(prev.correctionRequests ?? [])],
+        marksheets: res.marksheet
+          ? prev.marksheets.map((m) =>
+              m.examId === res.marksheet!.examId &&
+              m.classId === res.marksheet!.classId &&
+              m.subjectId === res.marksheet!.subjectId
+                ? res.marksheet!
+                : m
+            )
+          : prev.marksheets,
+      }));
+      setNotice('Correction approval request sent to the Director of Studies.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to submit correction request.';
+      setErrorBanner(msg);
+      throw err;
+    }
+  };
+
+  const handleApproveCorrectionRequest = async (requestId: string, reviewNote?: string) => {
+    setErrorBanner(null);
+    try {
+      const res = await tenantApi.approveCorrectionRequest(requestId, reviewNote);
+      updateLocalTenantDb((prev) => ({
+        ...prev,
+        correctionRequests: (prev.correctionRequests ?? []).map((r) =>
+          r.id === res.request.id ? res.request : r
+        ),
+        marksheets: res.marksheet
+          ? prev.marksheets.map((m) =>
+              m.examId === res.marksheet!.examId &&
+              m.classId === res.marksheet!.classId &&
+              m.subjectId === res.marksheet!.subjectId
+                ? res.marksheet!
+                : m
+            )
+          : prev.marksheets,
+      }));
+      setNotice(
+        `Correction approved for ${res.request.requestedByName}. Teacher can now re-edit and resubmit.`
+      );
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to approve correction request.');
+    }
+  };
+
+  const handleRejectCorrectionRequest = async (requestId: string, reviewNote?: string) => {
+    setErrorBanner(null);
+    try {
+      const res = await tenantApi.rejectCorrectionRequest(requestId, reviewNote);
+      updateLocalTenantDb((prev) => ({
+        ...prev,
+        correctionRequests: (prev.correctionRequests ?? []).map((r) =>
+          r.id === res.request.id ? res.request : r
+        ),
+      }));
+      setNotice(`Declined correction request from ${res.request.requestedByName}.`);
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to decline correction request.');
+    }
+  };
+
+  const handleAcknowledgeCorrectionNotice = async (requestId: string) => {
+    setErrorBanner(null);
+    try {
+      const res = await tenantApi.acknowledgeCorrectionNotice(requestId);
+      updateLocalTenantDb((prev) => ({
+        ...prev,
+        correctionRequests: (prev.correctionRequests ?? []).map((r) =>
+          r.id === res.request.id ? res.request : r
+        ),
+      }));
+      setNotice('Correction notification marked as seen.');
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to acknowledge notification.');
+    }
+  };
+
+  const handleReopenMarksheet = (examId: string, classId: string, subjectId: string) => {
+    const now = new Date().toISOString();
+    const updated = buildUpdatedMarksheet(examId, classId, subjectId, (ms) => ({
+      ...ms,
+      status: 'draft',
+      lastModified: now,
+      auditHistory: [
+        ...ms.auditHistory,
+        makeAudit('Reopened / Unlocked', 'Authorized unlock for score amendment.'),
+      ],
+    }));
+    void applyMarksheetMutation(updated, 'Marksheet unlocked for revision.');
+  };
+
+  const handlePublishAllApproved = (examId: string) => {
+    const now = new Date().toISOString();
+    updateLocalTenantDb((prev) => ({
+      ...prev,
+      marksheets: prev.marksheets.map((m) =>
+        m.examId === examId && (m.status === 'submitted' || m.status === 'approved')
+          ? {
+              ...m,
+              status: 'published',
+              lastModified: now,
+              auditHistory: [
+                ...m.auditHistory,
+                makeAudit('Published Results', 'Published officially by DOS/Headteacher.'),
+              ],
+            }
+          : m
+      ),
+      exams: prev.exams.map((ex) =>
+        ex.id === examId ? { ...ex, published: true, locked: true } : ex
+      ),
+    }));
+    setNotice('All submitted marksheets published and examination period closed.');
+    void runPersist(
+      () =>
+        persistWithOfflineFallback({
+          kind: 'publishExam',
+          label: 'Publish examination',
+          payload: { examId },
+          dedupeKey: `publish:${examId}`,
+          onlineCall: () => tenantApi.publishExam(examId),
+        }),
+      'Failed to publish exam.'
+    );
+  };
+
+  const renderWorkspaceView = (tab: WorkspaceTab) => {
+    const owningModule = getModuleForTab(tab);
+    if (owningModule && !isModuleEnabledInList(owningModule.key, enabledModules)) {
+      return (
+        <ModuleDisabledView
+          moduleKey={owningModule.key}
+          canManageModules={normalizeUserRole(currentUser.role) === 'school_admin'}
+          onOpenSettings={() => safeNavigate('settings')}
+        />
+      );
+    }
+
+    if (tab === 'attendance') {
+      return <AttendanceView />;
+    }
+
+    if (tab === 'fees') {
+      return <FeesView />;
+    }
+
+    if (tab === 'admissions') {
+      return <AdmissionsView />;
+    }
+
+    if (tab === 'billing' && activeSchool) {
+      return (
+        <BillingView
+          school={activeSchool}
+          activeStudentsCount={
+            db.counts?.activeStudentsCount ??
+            db.students.filter((s) => s.status === 'active').length
+          }
+          invoices={db.invoices ?? []}
+          superAdminContact={db.superAdminContact ?? superAdminContact}
+          onRefreshStatus={refreshTenantWorkspace}
+          onLogout={() => void signOutWorkspace()}
+        />
+      );
+    }
+
+    if (tab === 'dashboard') {
+      return (
+        <DashboardView
+          db={db}
+          currentUser={currentUser}
+          activeExam={activeExam}
+          curriculumScope={effectiveCurriculumScope}
+          onNavigate={safeNavigate}
+          onSelectClassAndNavigate={(cid, nextTab, sid, assessment, examId) => {
+            if (examId) setActiveExamId(examId);
+            setActiveClassId(cid);
+            setActiveSubjectId(sid ?? '');
+            setActiveAssessment(assessment ?? 'all');
+            safeNavigate(nextTab);
+          }}
+          onApproveCorrectionRequest={handleApproveCorrectionRequest}
+          onRejectCorrectionRequest={handleRejectCorrectionRequest}
+          onAcknowledgeCorrectionNotice={handleAcknowledgeCorrectionNotice}
+        />
+      );
+    }
+
+    if (tab === 'students') {
+      return (
+        <StudentsView
+          students={db.students}
+          classes={db.classes}
+          subjects={activeSubjects}
+          combinations={db.combinations}
+          schoolName={db.settings.schoolName}
+          academicYear={db.settings.academicYear}
+          userRole={currentUser.role}
+          curriculumScope={effectiveCurriculumScope}
+          loadingStudents={studentsLoading}
+          onFetchStudentPhoto={(studentId) => tenantApi.getStudentPhoto(studentId)}
+          onAddStudent={(stu: StudentProfile) => {
+            void runPersist(async () => {
+              const outcome = await persistWithOfflineFallback({
+                kind: 'addStudents',
+                label: `Register student ${stu.fullName}`,
+                payload: [stu],
+                onlineCall: () => tenantApi.addStudents([stu]),
+              });
+              const savedStudents =
+                outcome.result && outcome.result.students.length > 0
+                  ? outcome.result.students
+                  : [stu];
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                students: [...prev.students, ...savedStudents],
+              }));
+              const created = savedStudents[0];
+              setNotice(
+                outcome.queued
+                  ? `Registered student ${created.fullName} offline (queued for sync).`
+                  : `Registered student ${created.fullName} (${created.studentId || created.admissionNo}).`
+              );
+            }, 'Failed to register student.');
+          }}
+          onBulkAddStudents={(list: StudentProfile[]) => {
+            void runPersist(async () => {
+              const outcome = await persistWithOfflineFallback({
+                kind: 'addStudents',
+                label: `Import ${list.length} students`,
+                payload: list,
+                onlineCall: () => tenantApi.addStudents(list),
+              });
+              const savedStudents =
+                outcome.result && outcome.result.students.length > 0
+                  ? outcome.result.students
+                  : list;
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                students: [...prev.students, ...savedStudents],
+              }));
+              setNotice(
+                outcome.queued
+                  ? `Imported ${savedStudents.length} student(s) locally (queued for sync).`
+                  : `Imported ${savedStudents.length} new student(s) with auto-generated IDs.`
+              );
+            }, 'Failed to import students.');
+          }}
+          onUpdateStudent={(stu: StudentProfile) => {
+            void runPersist(async () => {
+              const outcome = await persistWithOfflineFallback({
+                kind: 'updateStudent',
+                label: `Update student ${stu.fullName}`,
+                payload: stu,
+                dedupeKey: `student:${stu.id}`,
+                onlineCall: () => tenantApi.updateStudent(stu),
+              });
+              const saved = outcome.result?.student ?? stu;
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                students: prev.students.map((s) => (s.id === saved.id ? saved : s)),
+              }));
+              setNotice(
+                outcome.queued
+                  ? `Saved ${saved.fullName} offline (queued for sync).`
+                  : `Updated record for ${saved.fullName}.`
+              );
+            }, 'Failed to update student.');
+          }}
+          onDeleteStudent={(studentId: string) => {
+            void runPersist(async () => {
+              const outcome = await persistWithOfflineFallback({
+                kind: 'deleteStudent',
+                label: 'Delete student',
+                payload: { studentId },
+                dedupeKey: `del_student:${studentId}`,
+                onlineCall: () => tenantApi.deleteStudent(studentId),
+              });
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                students: prev.students.filter((s) => s.id !== studentId),
+              }));
+              setNotice(
+                outcome.queued
+                  ? 'Student removed offline (queued for sync).'
+                  : 'Student removed from directory.'
+              );
+            }, 'Failed to delete student.');
+          }}
+          onUploadStudentPhoto={async (studentId: string, dataUrl: string) => {
+            try {
+              const res = await tenantApi.uploadMedia('students', dataUrl, studentId);
+              return res.url;
+            } catch (err) {
+              if (isNetworkOfflineError(err)) {
+                return dataUrl;
+              }
+              throw err;
+            }
+          }}
+          onBulkPromote={(ids, options) => {
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              settings:
+                options.updateSchoolYear && options.targetAcademicYear
+                  ? { ...prev.settings, academicYear: options.targetAcademicYear }
+                  : prev.settings,
+              students: prev.students.map((s) =>
+                ids.includes(s.id)
+                  ? {
+                      ...s,
+                      classId: options.targetClassId ?? s.classId,
+                      academicYear: options.targetAcademicYear ?? s.academicYear,
+                      status: options.targetStatus ?? s.status,
+                      offeredSubjectIds:
+                        options.resetElectives && options.targetClassId
+                          ? undefined
+                          : s.offeredSubjectIds,
+                    }
+                  : s
+              ),
+            }));
+            if (options.updateSchoolYear && options.targetAcademicYear) {
+              updateLocalActiveSchool((prev) => ({
+                ...prev,
+                academicYear: options.targetAcademicYear!,
+              }));
+            }
+            const targetClsName = options.targetClassId
+              ? db.classes.find((c) => c.id === options.targetClassId)?.name
+              : undefined;
+            setNotice(
+              options.targetStatus === 'inactive' && !options.targetClassId
+                ? `Marked ${ids.length} student(s) as graduated/inactive for ${options.targetAcademicYear ?? db.settings.academicYear}.`
+                : `Promoted/transferred ${ids.length} student(s)${targetClsName ? ` to ${targetClsName}` : ''}.`
+            );
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'promoteStudents',
+                  label: `Promote ${ids.length} students`,
+                  payload: { studentIds: ids, options },
+                  onlineCall: () => tenantApi.promoteStudents(ids, options),
+                }),
+              'Failed to promote students.'
+            );
+          }}
+          onViewHistory={(sid) => {
+            setSelectedStudentId(sid);
+            safeNavigate('academic-history');
+          }}
+          onViewReportCard={(cid, sid) => {
+            setActiveClassId(cid);
+            setSelectedStudentId(sid);
+            safeNavigate('reports');
+          }}
+        />
+      );
+    }
+
+    if (tab === 'classes') {
+      return (
+        <ClassesView
+          classes={db.classes}
+          subjects={db.subjects}
+          combinations={db.combinations}
+          students={db.students}
+          users={db.users}
+          userRole={currentUser.role}
+          curriculumScope={effectiveCurriculumScope}
+          classStudentCounts={db.counts?.classStudentCounts}
+          loadingStudents={studentsLoading}
+          onAddClass={(cls: StreamClass) => {
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              classes: [...prev.classes, cls],
+              exams: prev.exams.map((ex) =>
+                activeExam && ex.id === activeExam.id
+                  ? { ...ex, classIds: [...ex.classIds, cls.id] }
+                  : ex
+              ),
+            }));
+            setNotice(`Added class ${cls.name}.`);
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveClass',
+                  label: `Add class ${cls.name}`,
+                  payload: { cls, attachToExamId: activeExam?.id },
+                  dedupeKey: `class:${cls.id}`,
+                  onlineCall: () => tenantApi.saveClass(cls, activeExam?.id),
+                }),
+              'Failed to save class.'
+            );
+          }}
+          onUpdateClass={(cls: StreamClass) => {
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              classes: prev.classes.map((c) => (c.id === cls.id ? cls : c)),
+            }));
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveClass',
+                  label: `Update class ${cls.name}`,
+                  payload: { cls },
+                  dedupeKey: `class:${cls.id}`,
+                  onlineCall: () => tenantApi.saveClass(cls),
+                }),
+              'Failed to update class.'
+            );
+          }}
+          onArchiveOrDeleteClass={(classId, mode) => {
+            void runPersist(async () => {
+              await tenantApi.deleteOrArchiveClass(classId, mode);
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                classes:
+                  mode === 'delete'
+                    ? prev.classes.filter((c) => c.id !== classId)
+                    : prev.classes.map((c) =>
+                        c.id === classId ? { ...c, archived: mode === 'archive' } : c
+                      ),
+              }));
+              setNotice(
+                mode === 'delete'
+                  ? 'Class deleted permanently.'
+                  : mode === 'archive'
+                    ? 'Class archived.'
+                    : 'Class restored to active workspace.'
+              );
+            }, `Failed to ${mode} class.`);
+          }}
+          onAddCombination={(combo: SubjectCombination) => {
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              combinations: [...prev.combinations, combo],
+            }));
+            setNotice(`Added combination ${combo.code}.`);
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveCombination',
+                  label: `Save combination ${combo.code}`,
+                  payload: combo,
+                  dedupeKey: `combo:${combo.id}`,
+                  onlineCall: () => tenantApi.saveCombination(combo),
+                }),
+              'Failed to save combination.'
+            );
+          }}
+          onDeleteCombination={(comboId: string) => {
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              combinations: prev.combinations.filter((c) => c.id !== comboId),
+            }));
+            void runPersist(
+              () => tenantApi.deleteCombination(comboId),
+              'Failed to delete combination.'
+            );
+          }}
+        />
+      );
+    }
+
+    if (tab === 'subjects') {
+      return (
+        <SubjectsView
+          subjects={db.subjects}
+          userRole={currentUser.role}
+          curriculumScope={effectiveCurriculumScope}
+          alevelPolicy={db.settings.alevelPolicy}
+          onSaveSubjectFramework={(subjectKey, fw) => {
+            const updatedSettings: SchoolSettings = {
+              ...db.settings,
+              alevelPolicy: {
+                ...db.settings.alevelPolicy,
+                ncdc2026: {
+                  ...(db.settings.alevelPolicy.ncdc2026 ??
+                    normalizeALevelNcdcConfig(db.settings.alevelPolicy)),
+                  subjectFrameworks: {
+                    ...(db.settings.alevelPolicy.ncdc2026?.subjectFrameworks ??
+                      normalizeALevelNcdcConfig(db.settings.alevelPolicy).subjectFrameworks),
+                    [subjectKey.toUpperCase()]: fw,
+                  },
+                },
+              },
+            };
+            updateLocalTenantDb((prev) => ({ ...prev, settings: updatedSettings }));
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveSettings',
+                  label: `Save ${subjectKey} NCDC framework`,
+                  payload: updatedSettings,
+                  dedupeKey: 'settings',
+                  onlineCall: () => tenantApi.saveSettings(updatedSettings),
+                }),
+              'Failed to save subject NCDC framework.'
+            );
+          }}
+          onAddSubject={(sub: SubjectDefinition) => {
+            updateLocalTenantDb((prev) => ({ ...prev, subjects: [...prev.subjects, sub] }));
+            setNotice(`Added subject ${sub.name} (${sub.code}).`);
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveSubject',
+                  label: `Add subject ${sub.name}`,
+                  payload: sub,
+                  dedupeKey: `subject:${sub.id}`,
+                  onlineCall: () => tenantApi.saveSubject(sub),
+                }),
+              'Failed to save subject.'
+            );
+          }}
+          onUpdateSubject={(sub: SubjectDefinition) => {
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              subjects: prev.subjects.map((s) => (s.id === sub.id ? sub : s)),
+            }));
+            setNotice(`Updated subject ${sub.name}.`);
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveSubject',
+                  label: `Update subject ${sub.name}`,
+                  payload: sub,
+                  dedupeKey: `subject:${sub.id}`,
+                  onlineCall: () => tenantApi.saveSubject(sub),
+                }),
+              'Failed to update subject.'
+            );
+          }}
+          onArchiveOrDeleteSubject={(subjectId, mode) => {
+            void runPersist(async () => {
+              await tenantApi.deleteOrArchiveSubject(subjectId, mode);
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                subjects:
+                  mode === 'delete'
+                    ? prev.subjects.filter((s) => s.id !== subjectId)
+                    : prev.subjects.map((s) =>
+                        s.id === subjectId ? { ...s, archived: mode === 'archive' } : s
+                      ),
+              }));
+              setNotice(
+                mode === 'delete'
+                  ? 'Subject deleted permanently.'
+                  : mode === 'archive'
+                    ? 'Subject archived.'
+                    : 'Subject restored to active curriculum.'
+              );
+            }, `Failed to ${mode} subject.`);
+          }}
+        />
+      );
+    }
+
+    if (tab === 'teachers') {
+      return (
+        <TeachersView
+          users={db.users}
+          classes={scopedClasses}
+          subjects={activeSubjects}
+          marksheets={db.marksheets}
+          activeExam={activeExam}
+        />
+      );
+    }
+
+    if (tab === 'examinations') {
+      return (
+        <ExaminationsView
+          exams={db.exams}
+          activeExamId={activeExam?.id ?? null}
+          classes={scopedClasses}
+          marksheets={db.marksheets}
+          academicYear={db.settings.academicYear}
+          termName={db.settings.termName}
+          userRole={currentUser.role}
+          curriculumScope={effectiveCurriculumScope}
+          onSelectExam={setActiveExamId}
+          onAddExam={(ex: ExaminationPeriod) => {
+            updateLocalTenantDb((prev) => ({ ...prev, exams: [...prev.exams, ex] }));
+            setActiveExamId(ex.id);
+            setNotice(`Created examination period "${ex.name}".`);
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveExam',
+                  label: `Create exam ${ex.name}`,
+                  payload: ex,
+                  dedupeKey: `exam:${ex.id}`,
+                  onlineCall: () => tenantApi.saveExam(ex),
+                }),
+              'Failed to create examination.'
+            );
+          }}
+          onUpdateExam={(ex: ExaminationPeriod) => {
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              exams: prev.exams.map((item) => (item.id === ex.id ? ex : item)),
+            }));
+            setNotice(`Updated "${ex.name}".`);
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveExam',
+                  label: `Update exam ${ex.name}`,
+                  payload: ex,
+                  dedupeKey: `exam:${ex.id}`,
+                  onlineCall: () => tenantApi.saveExam(ex),
+                }),
+              'Failed to update examination.'
+            );
+          }}
+          onPublishExam={handlePublishAllApproved}
+          onArchiveOrDeleteExam={(examId, mode) => {
+            void runPersist(async () => {
+              await tenantApi.deleteOrArchiveExam(examId, mode);
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                exams:
+                  mode === 'delete'
+                    ? prev.exams.filter((e) => e.id !== examId)
+                    : prev.exams.map((e) =>
+                        e.id === examId ? { ...e, archived: mode === 'archive' } : e
+                      ),
+              }));
+              if (mode === 'delete' && activeExamId === examId) {
+                setActiveExamId('');
+              }
+              setNotice(
+                mode === 'delete'
+                  ? 'Examination period deleted permanently.'
+                  : mode === 'archive'
+                    ? 'Examination archived.'
+                    : 'Examination restored.'
+              );
+            }, `Failed to ${mode} examination.`);
+          }}
+        />
+      );
+    }
+
+    if (
+      (tab === 'marks-entry' ||
+        tab === 'marksheets' ||
+        tab === 'results-analysis' ||
+        tab === 'reports') &&
+      !activeExam
+    ) {
+      return (
+        <div className="rounded-lg border border-slate-200 bg-white p-6 sm:p-10 text-center space-y-3">
+          <CalendarClock className="h-8 w-8 text-blue-900 mx-auto" aria-hidden="true" />
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
+            No Examination Period Available
+          </h2>
+          {canApproveOrPublishResults(currentUser.role) && (
+            <button
+              type="button"
+              onClick={() => safeNavigate('examinations')}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-900 px-4 py-2 text-xs font-medium text-white hover:bg-blue-950"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Create Examination</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (
+      (tab === 'marks-entry' || tab === 'results-analysis' || tab === 'reports') &&
+      activeExam &&
+      !activeClass
+    ) {
+      return (
+        <div className="rounded-lg border border-slate-200 bg-white p-6 sm:p-10 text-center space-y-3">
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
+            No Active Class Found
+          </h2>
+          {canApproveOrPublishResults(currentUser.role) && (
+            <button
+              type="button"
+              onClick={() => safeNavigate('classes')}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-900 px-4 py-2 text-xs font-medium text-white hover:bg-blue-950"
+            >
+              <span>Go to Classes</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (tab === 'marks-entry' && activeExam && activeClass) {
+      return (
+        <MarksEntryView
+          currentUser={currentUser}
+          activeExam={activeExam}
+          exams={activeExams}
+          activeClass={activeClass}
+          classes={scopedClasses}
+          subjects={activeSubjects}
+          combinations={db.combinations}
+          students={db.students}
+          marksheets={db.marksheets}
+          correctionRequests={db.correctionRequests ?? []}
+          settings={db.settings}
+          initialSubjectId={activeSubjectId}
+          initialAssessment={activeAssessment}
+          onSelectExam={setActiveExamId}
+          onSelectClass={(cid) => {
+            setActiveClassId(cid);
+            setActiveSubjectId('');
+          }}
+          onSaveMarksheetEntries={handleSaveMarksheetEntries}
+          onSubmitMarksheet={handleSubmitMarksheet}
+          onRequestCorrection={handleRequestCorrection}
+        />
+      );
+    }
+
+    if (tab === 'marksheets' && activeExam) {
+      return (
+        <MarksheetsApprovalView
+          currentUser={currentUser}
+          activeExam={activeExam}
+          classes={scopedClasses}
+          subjects={activeSubjects}
+          combinations={db.combinations}
+          students={db.students}
+          users={db.users}
+          marksheets={db.marksheets}
+          correctionRequests={db.correctionRequests ?? []}
+          settings={db.settings}
+          onReopenMarksheet={handleReopenMarksheet}
+          onPublishAllApproved={handlePublishAllApproved}
+          onApproveCorrectionRequest={handleApproveCorrectionRequest}
+          onRejectCorrectionRequest={handleRejectCorrectionRequest}
+          onAcknowledgeCorrectionNotice={handleAcknowledgeCorrectionNotice}
+        />
+      );
+    }
+
+    if (tab === 'results-analysis' && activeExam && activeClass) {
+      return (
+        <ResultsAnalysisView
+          db={db}
+          activeExam={activeExam}
+          activeClassId={activeClass.id}
+          onSelectClass={setActiveClassId}
+          onOpenReportCard={(studentId) => {
+            setSelectedStudentId(studentId);
+            safeNavigate('reports');
+          }}
+        />
+      );
+    }
+
+    if (tab === 'reports' && activeExam && activeClass) {
+      return (
+        <ReportCardsView
+          db={db}
+          activeExam={activeExam}
+          activeClassId={activeClass.id}
+          userRole={currentUser.role}
+          selectedStudentId={selectedStudentId}
+          onSelectClass={setActiveClassId}
+          onSelectStudent={setSelectedStudentId}
+          onUpdateSettings={(updated: SchoolSettings) => {
+            const resolvedLogo =
+              updated.reportLayout.customLogoDataUrl ?? updated.badgeDataUrl ?? null;
+            const synced: SchoolSettings = {
+              ...updated,
+              badgeDataUrl: resolvedLogo ?? undefined,
+            };
+            updateLocalTenantDb((prev) => ({ ...prev, settings: synced }));
+            updateLocalActiveSchool((prev) => ({
+              ...prev,
+              logoUrl: resolvedLogo,
+            }));
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveSettings',
+                  label: 'Update report layout',
+                  payload: synced,
+                  dedupeKey: 'settings',
+                  onlineCall: () => tenantApi.saveSettings(synced),
+                }),
+              'Failed to save report card template.'
+            );
+          }}
+          onUpdateStudentRemark={(examId, studentId, field, value) => {
+            const key = `${examId}:${studentId}`;
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              studentRemarks: {
+                ...prev.studentRemarks,
+                [key]: {
+                  ...prev.studentRemarks[key],
+                  [field]: value,
+                },
+              },
+            }));
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveRemark',
+                  label: `Student remark (${field})`,
+                  payload: { examId, studentId, field, value },
+                  dedupeKey: `remark:${examId}:${studentId}:${field}`,
+                  onlineCall: () => tenantApi.saveRemark(examId, studentId, field, value),
+                }),
+              'Failed to save student remark.'
+            );
+          }}
+          onUpdateStudentPhoto={(studentId, photoDataUrl) => {
+            const target = db.students.find((s) => s.id === studentId);
+            if (!target) return;
+            const updatedStu: StudentProfile = {
+              ...target,
+              photoDataUrl: photoDataUrl ?? '',
+              photoUrl: photoDataUrl || null,
+              hasPhoto: Boolean(photoDataUrl),
+            };
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              students: prev.students.map((s) => (s.id === studentId ? updatedStu : s)),
+            }));
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'updateStudent',
+                  label: `Update photo for ${target.fullName}`,
+                  payload: updatedStu,
+                  dedupeKey: `student:${updatedStu.id}`,
+                  onlineCall: () => tenantApi.updateStudent(updatedStu),
+                }),
+              'Failed to save student photo.'
+            );
+          }}
+          onUploadStudentPhoto={async (studentId, dataUrl) => {
+            try {
+              const res = await tenantApi.uploadMedia('students', dataUrl, studentId);
+              return res.url;
+            } catch (err) {
+              if (isNetworkOfflineError(err)) {
+                return dataUrl;
+              }
+              throw err;
+            }
+          }}
+          onUploadSchoolLogo={async (dataUrl) => {
+            try {
+              const res = await tenantApi.uploadMedia('logos', dataUrl, 'school-logo');
+              return res.url;
+            } catch (err) {
+              if (isNetworkOfflineError(err)) {
+                return dataUrl;
+              }
+              throw err;
+            }
+          }}
+          onIncrementReportsPrinted={(count) => {
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              reportsGeneratedCount: prev.reportsGeneratedCount + count,
+            }));
+            void runPersist(
+              () => tenantApi.trackReports(count),
+              'Failed to record printed report count.'
+            );
+          }}
+        />
+      );
+    }
+
+    if (tab === 'academic-history') {
+      return (
+        <AcademicHistoryView
+          db={db}
+          selectedStudentId={selectedStudentId}
+          onSelectStudent={setSelectedStudentId}
+          onOpenReportCard={(classId, studentId, examId) => {
+            setActiveExamId(examId);
+            setActiveClassId(classId);
+            setSelectedStudentId(studentId);
+            safeNavigate('reports');
+          }}
+        />
+      );
+    }
+
+    if (tab === 'settings') {
+      return (
+        <SettingsView
+          settings={db.settings}
+          curriculumScope={effectiveCurriculumScope}
+          schoolCode={activeSchool?.schoolCode ?? authProfile.schoolCode ?? undefined}
+          schoolId={activeSchoolId ?? undefined}
+          canManageModules={normalizeUserRole(currentUser.role) === 'school_admin'}
+          onModulesChanged={(keys) => updateEnabledModulesLocally(keys)}
+          db={db}
+          onUploadLogo={async (dataUrl) => {
+            const res = await tenantApi.uploadMedia('logos', dataUrl, 'school-logo');
+            return res.url;
+          }}
+          onUpdateSettings={(updated) => {
+            const resolvedLogo =
+              updated.badgeDataUrl !== undefined
+                ? updated.badgeDataUrl || null
+                : (updated.reportLayout.customLogoDataUrl ?? null);
+            const resolvedPrimary = normalizeHexColor(
+              updated.uniformPrimaryColor,
+              DEFAULT_UNIFORM_PRIMARY
+            );
+            const resolvedSecondary = normalizeHexColor(
+              updated.uniformSecondaryColor,
+              DEFAULT_UNIFORM_SECONDARY
+            );
+            const normalizedSettings: SchoolSettings = {
+              ...updated,
+              badgeDataUrl: resolvedLogo ?? undefined,
+              uniformPrimaryColor: resolvedPrimary,
+              uniformSecondaryColor: resolvedSecondary,
+              reportLayout: {
+                ...updated.reportLayout,
+                customLogoDataUrl: resolvedLogo ?? undefined,
+                crestType:
+                  resolvedLogo && updated.reportLayout.crestType !== 'custom'
+                    ? 'custom'
+                    : !resolvedLogo && updated.reportLayout.crestType === 'custom'
+                      ? 'shield'
+                      : updated.reportLayout.crestType,
+              },
+            };
+
+            updateLocalTenantDb((prev) => ({ ...prev, settings: normalizedSettings }));
+            updateLocalActiveSchool((prev) => ({
+              ...prev,
+              name: normalizedSettings.schoolName || prev.name,
+              logoUrl: resolvedLogo,
+              primaryColor: resolvedPrimary,
+              secondaryColor: resolvedSecondary,
+              curriculumScope: normalizedSettings.curriculumScope ?? prev.curriculumScope,
+            }));
+            setNotice('School profile, badge, uniform colors & grading rules saved.');
+            void runPersist(
+              () =>
+                persistWithOfflineFallback({
+                  kind: 'saveSettings',
+                  label: 'Update school settings',
+                  payload: normalizedSettings,
+                  dedupeKey: 'settings',
+                  onlineCall: () => tenantApi.saveSettings(normalizedSettings),
+                }),
+              'Failed to save school configuration.'
+            );
+          }}
+          onRestoreDatabase={(restored) => {
+            updateLocalTenantDb(() => restored);
+            setNotice('School snapshot loaded into workspace.');
+          }}
+          onResetSampleData={() => {
+            void refreshTenantWorkspace();
+            setNotice('Reloaded workspace data from server.');
+          }}
+        />
+      );
+    }
+
+    if (tab === 'users') {
+      return (
+        <UserManagementView
+          users={db.users}
+          loginActivity={db.loginActivity}
+          classes={db.classes}
+          subjects={db.subjects}
+          schoolName={db.settings.schoolName}
+          currentUserId={currentUser.id}
+          onAddUser={(u) => {
+            const scopedUser = {
+              ...u,
+              id: u.id.includes(':') ? u.id : `${activeSchoolId}:${u.id}`,
+            };
+            void runPersist(async () => {
+              const res = await tenantApi.saveStaff(scopedUser);
+              const saved = { ...res.staff, password: '********' };
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                users: [...prev.users, saved],
+              }));
+              setNotice(
+                `Created staff account for ${saved.name}${saved.staffId ? ` (${saved.staffId})` : ''}.`
+              );
+            }, 'Failed to create staff account.');
+          }}
+          onBulkAddUsers={(list) => {
+            const scopedList = list.map((u) => ({
+              ...u,
+              id: u.id.includes(':') ? u.id : `${activeSchoolId}:${u.id}`,
+            }));
+            void runPersist(async () => {
+              const res = await tenantApi.bulkSaveStaff(scopedList);
+              const savedList = (res.staff ?? scopedList).map((s) => ({
+                ...s,
+                password: '********',
+              }));
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                users: [...prev.users, ...savedList],
+              }));
+              setNotice(`Imported ${savedList.length} staff account(s) with generated Staff IDs.`);
+            }, 'Failed to bulk-import staff accounts.');
+          }}
+          onUpdateUser={(u) => {
+            void runPersist(async () => {
+              const res = await tenantApi.saveStaff(u);
+              const saved = { ...res.staff, password: '********' };
+              updateLocalTenantDb((prev) => ({
+                ...prev,
+                users: prev.users.map((item) => (item.id === saved.id ? saved : item)),
+              }));
+              setNotice(
+                `Updated account for ${saved.name}${saved.staffId ? ` (${saved.staffId})` : ''}.`
+              );
+            }, 'Failed to update staff account.');
+          }}
+          onResetPassword={async (userId) => {
+            const res = await tenantApi.resetStaffPassword(userId);
+            updateLocalTenantDb((prev) => ({
+              ...prev,
+              users: prev.users.map((u) =>
+                u.id === userId ? { ...u, mustChangePassword: true } : u
+              ),
+            }));
+            setNotice(`Issued temporary password for ${res.name}.`);
+            return {
+              temporaryPassword: res.temporaryPassword,
+              staffId: res.staffId,
+              name: res.name,
+            };
+          }}
+        />
+      );
+    }
+
+    if (tab === 'id-cards') {
+      return <StudentIdCardsView onNavigateTab={safeNavigate} />;
+    }
+    if (tab === 'parent-accounts') {
+      return <ParentAccountsView />;
+    }
+    if (tab === 'qr-management') {
+      return <ParentReportAccessView initialSection="student-qr" />;
+    }
+    if (tab === 'parent-report-access') {
+      return <ParentReportAccessView />;
+    }
+    if (tab === 'id-card-design') {
+      return <StudentIdDesignSettingsView />;
+    }
+    return null;
+  };
+
+  const schoolThemeVars = buildSchoolThemeVars(
+    db.settings.uniformPrimaryColor ?? activeSchool?.primaryColor,
+    db.settings.uniformSecondaryColor ?? activeSchool?.secondaryColor
+  );
+
+  const canonicalUrl =
+    effectiveTab === defaultTab ? expectedPath : `${expectedPath}/${effectiveTab}`;
+
+  return (
+    <div
+      style={schoolThemeVars}
+      className="min-h-screen w-full max-w-full overflow-x-clip flex bg-slate-50 text-slate-900 school-themed print:overflow-visible"
+    >
+      <Sidebar
+        currentUser={currentUser}
+        globalRole={authProfile.globalRole}
+        activeTab={effectiveTab}
+        enabledModules={enabledModules}
+        hasActiveExam={Boolean(activeExam)}
+        onSelectTab={safeNavigate}
+        settings={db.settings}
+        schoolCode={activeSchool?.schoolCode ?? authProfile.schoolCode ?? undefined}
+        pendingApprovalCount={pendingCorrectionRequestsCount + notifiedCorrectionsCount}
+        returnedCount={returnedForTeacherCount + teacherUnlockedCorrectionsCount}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onChangePassword={() => setChangePwdOpen(true)}
+        onLogout={() => void signOutWorkspace()}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Clean Single-Row Top Header */}
+        <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 no-print">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="lg:hidden min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0"
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-500 min-w-0">
+                {(activeSchool?.schoolCode || authProfile.schoolCode) && (
+                  <span className="font-mono font-semibold text-blue-900 shrink-0">
+                    {activeSchool?.schoolCode ?? authProfile.schoolCode}
+                  </span>
+                )}
+                {(activeSchool?.schoolCode || authProfile.schoolCode) && (
+                  <span aria-hidden="true" className="shrink-0">
+                    ·
+                  </span>
+                )}
+                <span className="truncate font-medium text-slate-600">
+                  {db.settings.schoolName}
+                </span>
+                <span aria-hidden="true" className="hidden sm:inline">
+                  /
+                </span>
+                <span className="hidden sm:inline text-slate-900 font-medium whitespace-nowrap">
+                  {TAB_TITLES[effectiveTab]}
+                </span>
+              </div>
+              <h1 className="font-display text-sm sm:text-lg font-bold text-slate-900 truncate leading-tight">
+                {TAB_TITLES[effectiveTab]}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {notice && (
+              <span className="hidden md:inline-block rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">
+                {notice}
+              </span>
+            )}
+            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-600 whitespace-nowrap">
+              <span className="font-medium text-slate-900">{currentUser.name}</span>
+              <span aria-hidden="true" className="text-slate-300">
+                ·
+              </span>
+              <span>{ROLE_DISPLAY_NAMES[normalizeUserRole(currentUser.role)]}</span>
+            </div>
+          </div>
+        </header>
+
+        {/* Contextual Exam & Class Switcher */}
+        {currentUser.role !== 'bursar' &&
+          EXAM_CONTEXT_TABS.has(effectiveTab) &&
+          activeExams.length > 0 && (
+            <div className="bg-white/90 border-b border-slate-200 px-3 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-3 no-print">
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-2 sm:gap-3 w-full sm:w-auto min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <label
+                    htmlFor="workspace-exam"
+                    className="text-xs font-medium text-slate-500 whitespace-nowrap shrink-0"
+                  >
+                    Exam Term
+                  </label>
+                  <select
+                    id="workspace-exam"
+                    value={activeExam?.id ?? ''}
+                    onChange={(e) => setActiveExamId(e.target.value)}
+                    className="w-full sm:w-auto min-w-0 max-w-full min-h-[40px] sm:min-h-0 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-blue-800 focus:outline-none"
+                  >
+                    {activeExams.map((ex) => {
+                      const statusLabel = ex.published
+                        ? 'Final Published'
+                        : ex.locked
+                          ? 'Locked'
+                          : 'In Progress';
+                      return (
+                        <option key={ex.id} value={ex.id}>
+                          {ex.name} · {ex.academicYear} ({statusLabel})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                {CLASS_CONTEXT_TABS.has(effectiveTab) && scopedClasses.length > 0 && (
+                  <div className="flex items-center gap-2 min-w-0">
+                    <label
+                      htmlFor="workspace-class"
+                      className="text-xs font-medium text-slate-500 whitespace-nowrap shrink-0"
+                    >
+                      Class
+                    </label>
+                    <select
+                      id="workspace-class"
+                      value={activeClass?.id ?? ''}
+                      onChange={(e) => {
+                        setActiveClassId(e.target.value);
+                        setActiveSubjectId('');
+                      }}
+                      className="w-full sm:w-auto min-w-0 max-w-full min-h-[40px] sm:min-h-0 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-blue-800 focus:outline-none"
+                    >
+                      {scopedClasses.map((cls) => (
+                        <option key={cls.id} value={cls.id}>
+                          {cls.name} ({cls.level === 'olevel' ? "O'Level CBC" : "A'Level"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {activeExam && (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <span>{activeExam.term}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-slate-700">
+                    {activeExam.published
+                      ? 'Published'
+                      : activeExam.locked
+                        ? 'Locked'
+                        : 'Open for entry'}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+        {/* Main Viewport */}
+        <main
+          key={activeSchoolId ?? 'default'}
+          className="flex-1 min-w-0 p-3 sm:p-6 max-w-7xl w-full mx-auto space-y-3 sm:space-y-4 overflow-x-hidden print:overflow-visible print:p-0 print:max-w-none print:space-y-0"
+        >
+          {notice && (
+            <div className="md:hidden rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 no-print">
+              {notice}
+            </div>
+          )}
+
+          <OfflineSyncBanner
+            isOnline={isOnline}
+            isSyncing={isSyncing}
+            pendingCount={pendingSyncCount}
+            conflicts={syncConflicts}
+            onSyncNow={() => void syncPendingMutations()}
+            onDismissConflicts={dismissSyncConflicts}
+          />
+
+          {errorBanner && (
+            <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 flex items-center gap-2 no-print">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{errorBanner}</span>
+            </div>
+          )}
+
+          {(studentsLoading || examDataLoading) && (
+            <div className="rounded-md border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-xs text-blue-900 flex items-center gap-2 no-print">
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              <span>
+                {studentsLoading && examDataLoading
+                  ? 'Loading students, marksheets & remarks...'
+                  : studentsLoading
+                    ? 'Loading student records...'
+                    : 'Loading examination marksheets & remarks...'}
+              </span>
+            </div>
+          )}
+
+          {(() => {
+            const subTabKey: WorkspaceTab =
+              effectiveTab === 'qr-management' ? 'parent-report-access' : effectiveTab;
+            const group = SUB_TAB_GROUPS.find((g) => g.tabs.some((t) => t.id === subTabKey));
+            const subTabs = group
+              ? group.tabs.filter((t) => {
+                  if (!canAccessTab(currentUser.role, t.id, authProfile.globalRole)) return false;
+                  const mod = getModuleForTab(t.id);
+                  return mod ? isModuleEnabledInList(mod.key, enabledModules) : true;
+                })
+              : [];
+            if (subTabs.length <= 1) return null;
+            return (
+              <div className="inline-flex w-full sm:w-auto flex-wrap rounded-lg border border-slate-200 bg-white p-1 gap-1 no-print">
+                {subTabs.map((sub) => {
+                  const active = subTabKey === sub.id;
+                  const badgeCount =
+                    sub.badgeKind === 'pending'
+                      ? pendingCorrectionRequestsCount + notifiedCorrectionsCount
+                      : 0;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => safeNavigate(sub.id)}
+                      className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-md px-3.5 py-2 sm:py-1.5 text-xs font-medium transition-colors whitespace-nowrap min-h-[38px] sm:min-h-0 ${
+                        active
+                          ? 'bg-blue-900 text-white font-semibold'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>{sub.label}</span>
+                      {badgeCount > 0 && (
+                        <span
+                          className={`font-mono text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded ${
+                            active ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-800'
+                          }`}
+                        >
+                          {badgeCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <Routes>
+              <Route path={`${expectedPath}/:tab`} element={renderWorkspaceView(effectiveTab)} />
+              <Route path={expectedPath} element={renderWorkspaceView(defaultTab)} />
+              <Route path="*" element={<Navigate to={canonicalUrl} replace />} />
+            </Routes>
+          </Suspense>
+        </main>
+      </div>
+      {changePasswordModalNode}
+      {pwaInstallPromptNode}
+    </div>
+  );
+}
